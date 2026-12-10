@@ -288,9 +288,14 @@ def test_archive_refuses_changed_forecasts_and_the_hub_before_any_request(tmp_pa
 def test_deployment_is_explicit_and_checks_artifact_hash(root, tmp_path):
     workflow = yaml.load((root / ".github/workflows/pages.yml").read_text(), Loader=yaml.BaseLoader)
     assert set(workflow["on"]) == {"workflow_dispatch"}
-    steps = workflow["jobs"]["deploy"]["steps"]
-    assert steps[0]["with"]["ref"] == "${{ inputs.dashboard_commit }}"
-    script = next(step["run"] for step in steps if "run" in step)
+    jobs = workflow["jobs"]
+    prepare_steps = jobs["prepare"]["steps"]
+    deploy = jobs["deploy"]
+    assert deploy["needs"] == "prepare"
+    assert any(step.get("uses", "").startswith("actions/upload-pages-artifact@") for step in prepare_steps)
+    assert any(step.get("uses", "").startswith("actions/deploy-pages@") for step in deploy["steps"])
+    assert prepare_steps[0]["with"]["ref"] == "${{ inputs.dashboard_commit }}"
+    script = next(step["run"] for step in prepare_steps if "run" in step)
     script = script.removeprefix("python - <<'PY'\n").removesuffix("PY\n")
     source = tmp_path / "reviewed"
     source.mkdir()
