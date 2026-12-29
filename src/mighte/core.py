@@ -529,6 +529,40 @@ def make_oof_predictions(
     return np.where(valid)[0], pred[valid]
 
 
+SPREAD_SEASONS = 4
+
+
+def weekly_refit_centers(
+    train_df: pd.DataFrame,
+    feature_cols: Sequence[str],
+    y: np.ndarray,
+    runtime: RuntimeConfig,
+    seed: int,
+    anchor: pd.Timestamp,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Repeat the weekly task over the last four seasons and the current one.
+
+    Each Saturday's rows are forecast by a Stage 1 center refit on the targets observed by that
+    Saturday. Returns row indices and their centers, whose errors train the Stage 2 spread.
+    """
+    anchor = pd.Timestamp(anchor)
+    start = pd.Timestamp(anchor.year - (anchor.month < 10) - SPREAD_SEASONS, 10, 1)
+    weeks, target_dates = train_df["date"].to_numpy(), train_df["target_date"].to_numpy()
+    rows, centers = [], []
+    for i, week in enumerate(np.unique(weeks[weeks >= start.to_datetime64()])):
+        fit = target_dates <= week
+        if fit.sum() < runtime.min_train_rows:
+            continue
+        model = fit_lgbm_regressor(train_df.loc[fit, feature_cols], y[fit],
+                                   stage1_model_params(seed + i, runtime), runtime.stage1_rounds)
+        held = np.where(weeks == week)[0]
+        rows.append(held)
+        centers.append(model.predict(train_df.iloc[held][list(feature_cols)].astype(float)))
+    if sum(map(len, rows)) < 50:
+        raise ValueError("Too few weekly refits to fit Gaussian scale.")
+    return np.concatenate(rows), np.concatenate(centers)
+
+
 class ConditionalGaussianLogSigmaObjective:
     """Gaussian NLL for log-sigma conditional on fixed, row-specific means.
 
@@ -647,7 +681,10 @@ def fit_production_lightgbmlss_one_bag(
     target_available_dates: Optional[Sequence[pd.Timestamp]] = None,
     auxiliary_rows: Optional[Sequence[bool]] = None,
     oof_audit: Optional[list[dict]] = None,
+    spread_training: Optional[tuple[pd.DataFrame, np.ndarray, np.ndarray]] = None,
 ):
+    """Fit the Stage 1 center and Stage 2 spread. `spread_training` supplies the features, responses
+    and out-of-sample centers for Stage 2 in place of this bag's rolling folds."""
     X = X_train.astype(float)
     y = np.asarray(y_train_model, dtype=float)
 
@@ -658,27 +695,29 @@ def fit_production_lightgbmlss_one_bag(
     d1 = lgb.Dataset(X, label=y, params={"verbose": -1})
     stage1 = lgb.train(p1, d1, num_boost_round=runtime.stage1_rounds, callbacks=[])
 
-    oof_table = X.copy()
-    oof_table["target_date"] = pd.to_datetime(np.asarray(target_dates))
-    oof_idx, oof_mu = make_oof_predictions(
-        oof_table,
-        list(X.columns),
-        y,
-        runtime,
-        seed + 10000,
-        stage1_objective=stage1_objective,
-        target_available_dates=target_available_dates,
-        auxiliary_rows=auxiliary_rows,
-        oof_audit=oof_audit,
-    )
-    if len(oof_idx) < max(50, int(0.05 * len(X))):
-        raise ValueError("Too few rolling-origin predictions to fit Gaussian scale.")
+    if spread_training is None:
+        oof_table = X.copy()
+        oof_table["target_date"] = pd.to_datetime(np.asarray(target_dates))
+        oof_idx, oof_mu = make_oof_predictions(
+            oof_table,
+            list(X.columns),
+            y,
+            runtime,
+            seed + 10000,
+            stage1_objective=stage1_objective,
+            target_available_dates=target_available_dates,
+            auxiliary_rows=auxiliary_rows,
+            oof_audit=oof_audit,
+        )
+        if len(oof_idx) < max(50, int(0.05 * len(X))):
+            raise ValueError("Too few rolling-origin predictions to fit Gaussian scale.")
+        spread_training = (X.iloc[oof_idx].reset_index(drop=True), y[oof_idx], oof_mu)
 
     p2 = lightgbmlss_stage2_params(seed, runtime, fit_config_profile)
     stage2 = fit_conditional_gaussian_scale_booster(
-        X_train=X.iloc[oof_idx].reset_index(drop=True),
-        y_train=y[oof_idx],
-        frozen_mu=oof_mu,
+        X_train=spread_training[0],
+        y_train=spread_training[1],
+        frozen_mu=spread_training[2],
         params=p2,
         rounds=runtime.stage2_rounds,
     )

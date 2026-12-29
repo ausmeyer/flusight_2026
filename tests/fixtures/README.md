@@ -1,6 +1,6 @@
 These forecasts were generated independently with frozen study implementations on a deterministic synthetic three-location history, using the settings in `settings.json`. The data generator lives in `tests/conftest.py`; synthetic covariates are defined in `test_golden_fits.py`.
 
-The distributional LightGBM feature tables and output arrays were compared directly with the original `joint_twostage_distribution_study` implementation on September 25, 2026, with maximum absolute difference **0.0** in the pinned Python environment. CI allows small cross-platform numerical differences. These are unit-test reference values, not retrospective forecasts or prospective performance evidence.
+The distributional LightGBM feature tables and output arrays were compared directly with the original `joint_twostage_distribution_study` implementation on September 25, 2026, with maximum absolute difference **0.0** in the pinned Python environment. Since the hospitalization spread moved to weekly refits, `test_golden_fits.py` checks this fixture against the rolling-fold recipe that the ED component still uses, and checks that hospitalization medians are unchanged. CI allows small cross-platform numerical differences. These are unit-test reference values, not retrospective forecasts or prospective performance evidence.
 
 Original source hashes are recorded with the study (`joint_twostage_distribution_study/pipeline_port_provenance.json`). No tests require access to that source directory.
 

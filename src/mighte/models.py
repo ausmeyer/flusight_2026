@@ -102,6 +102,22 @@ def distributional(history: pd.DataFrame, snapshot: Path, reference: str, settin
             raise ValueError("ED checkpoints lack response transformation metadata; use a new checkpoint directory")
         else:
             write_json(transform_path, transform)
+    spread_training = spread_audit = None
+    if target == HOSP:
+        # The spread learns from errors of the weekly task itself, shared by every bag.
+        path = checkpoint / "weekly-refits.npz"
+        if not path.exists():
+            print(f"{component}: weekly refits for the spread", flush=True)
+            rows, centers = core.weekly_refit_centers(train, columns, y, runtime, seed + 10000, anchor)
+            with path.with_suffix(".tmp").open("wb") as handle:
+                np.savez(handle, rows=rows, centers=centers)
+            path.with_suffix(".tmp").replace(path)
+        with np.load(path, allow_pickle=False) as saved:
+            rows, centers = saved["rows"], saved["centers"]
+        spread_training = train.iloc[rows][columns].reset_index(drop=True), y[rows], centers
+        weeks = train.date.iloc[rows]
+        spread_audit = {"design": "weekly refits", "rows": len(rows), "weeks": int(weeks.nunique()),
+                        "first_week": weeks.min().date().isoformat(), "last_week": weeks.max().date().isoformat()}
     for bag in range(runtime.num_bags):
         sampled = rng.choice(seasons, size=bag_size, replace=False)
         path = checkpoint / f"bag-{bag:03d}.npy"
@@ -115,6 +131,7 @@ def distributional(history: pd.DataFrame, snapshot: Path, reference: str, settin
             center, scale = core.fit_production_lightgbmlss_one_bag(
                 train.loc[mask, columns], y[mask], train.loc[mask, "target_date"].to_numpy(),
                 runtime, seed + bag, fit_config_profile="joint_base", oof_audit=audit,
+                spread_training=spread_training,
             )
             if any(row["fold"] in {"short_history_fallback", "primary_only_in_sample_fallback"}
                    for row in audit):
@@ -148,7 +165,8 @@ def distributional(history: pd.DataFrame, snapshot: Path, reference: str, settin
                                         "training_rows": len(train), "features": columns,
                                         "seed": seed, "signals": list(signals),
                                         "aggregation": "pointwise median of bag quantiles",
-                                        "response_transform": transform or {"name": "log1p"}})
+                                        "response_transform": transform or {"name": "log1p"},
+                                        "spread_training": spread_audit or {"design": "rolling folds in each bag"}})
     return pd.DataFrame(records, columns=COLUMNS)
 
 
