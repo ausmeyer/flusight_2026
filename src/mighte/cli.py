@@ -130,6 +130,11 @@ def main():
         print(f"Review: {path}")
         if not args.no_open:
             webbrowser.open(path.resolve().as_uri())
+    except KeyboardInterrupt:
+        if args.command not in {"forecast", "preview", "resume"}:
+            raise
+        print("\nMIGHTE interrupted.", file=sys.stderr)
+        sys.exit(130)
     except (ValueError, RuntimeError, FileNotFoundError, requests.RequestException) as exc:
         print(f"MIGHTE: {exc}", file=sys.stderr)
         sys.exit(1)

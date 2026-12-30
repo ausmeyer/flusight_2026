@@ -5,7 +5,7 @@ import importlib.metadata
 import json
 import platform
 import shutil
-from concurrent.futures import ProcessPoolExecutor
+import signal
 from datetime import datetime, timezone
 from multiprocessing import get_context
 from pathlib import Path
@@ -291,11 +291,12 @@ def run_forecasts(root: Path, reference: str | None, *, preview=False, quick=Fal
         results = {name: fit_component(name, target, signals, *args, carry)
                    for name, (target, signals, carry) in jobs.items()}
     else:
-        # Spawn avoids inheriting native OpenMP state from the linear fit.
-        with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as executor:
-            futures = {name: executor.submit(fit_component, name, target, signals, *args, carry)
-                       for name, (target, signals, carry) in jobs.items()}
-            results = {name: future.result() for name, future in futures.items()}
+        # Spawn avoids inheriting OpenMP state. Only the parent handles Ctrl+C.
+        # Leaving the pool terminates its workers even during a native LightGBM fit.
+        tasks = [(name, target, signals, *args, carry) for name, (target, signals, carry) in jobs.items()]
+        with get_context("spawn").Pool(workers, initializer=signal.signal,
+                                       initargs=(signal.SIGINT, signal.SIG_IGN)) as pool:
+            results = dict(zip(jobs, pool.starmap(fit_component, tasks), strict=True))
 
     def part(frame, target):
         """A part's forecasts for anchored locations, plus the fallback wherever it is missing."""

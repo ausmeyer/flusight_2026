@@ -1,5 +1,11 @@
 import json
+import os
 import shutil
+import signal
+import subprocess
+import sys
+import time
+from contextlib import suppress
 from pathlib import Path
 
 import numpy as np
@@ -55,6 +61,42 @@ def synthetic_project(root, tmp_path, *, with_ordinal=True, mutate=None):
     write_json(snapshot / "manifest.json", {"files": {str(p.relative_to(snapshot)): digest(p)
                 for p in snapshot.rglob("*") if p.is_file()}})
     return settings, snapshot
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Uses a separate terminal process group")
+def test_ctrl_c_stops_parallel_preview(root, tmp_path):
+    settings, snapshot = synthetic_project(root, tmp_path, with_ordinal=False)
+    settings.update(component_workers=2, threads=1)
+    settings["runtime"]["num_bags"] = 100
+    write_json(tmp_path / "config/settings.json", settings)
+    command = [sys.executable, "-m", "mighte.cli", "preview", "--snapshot", str(snapshot),
+               "--reference-date", "2026-10-10", "--no-open"]
+    env = {**os.environ, "PYTHONPATH": str(root / "src")}
+    with subprocess.Popen(command, cwd=tmp_path, env=env, start_new_session=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
+        try:
+            deadline = time.monotonic() + 30
+            while len(list(tmp_path.glob("runs/previews/*/*/checkpoints/*"))) < 2:
+                if proc.poll() is not None:
+                    pytest.fail(proc.stdout.read())
+                assert time.monotonic() < deadline, "Both component fits must start before the interrupt"
+                time.sleep(.05)
+            os.killpg(proc.pid, signal.SIGINT)
+            output, _ = proc.communicate(timeout=5)
+            assert proc.returncode == 130 and "Traceback" not in output, output
+            assert not (tmp_path / "runs/latest-preview.json").exists()
+            assert list(tmp_path.glob("runs/previews/*/*/components/linear.csv"))
+            # The multiprocessing resource tracker can exit just after the CLI.
+            deadline = time.monotonic() + 2
+            with suppress(ProcessLookupError):
+                while time.monotonic() < deadline:
+                    os.killpg(proc.pid, 0)
+                    time.sleep(.05)
+                pytest.fail("Processes survived Ctrl+C")
+        except BaseException:
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            raise
 
 
 @pytest.mark.parametrize("with_ordinal", [False, True])
