@@ -6,12 +6,14 @@ import colorsys
 import gzip
 import hashlib
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
 from plotly.offline import get_plotlyjs
 
-from .contract import CATEGORIES, ED, HOSP, PEAK_HEIGHT, PEAK_WEEK, QUANTILES, TREND, UNIT, Contract, read_forecast
+from .contract import (CATEGORIES, ED, HOSP, MODELS, PEAK_HEIGHT, PEAK_WEEK, QUANTILES, TREND, UNIT,
+                       Contract, read_forecast, submission_window)
 from .data import latest_snapshot, verify_snapshot
 from .evaluate import FLUSIGHT_BASELINE, TREND_BASELINE, discover_benchmarks, evaluate, fetch_pr_forecasts, preview_runs, summarize
 from .pipeline import verify_run
@@ -32,6 +34,24 @@ def quantile_records(frame: pd.DataFrame, keys: list, *, complete=False) -> list
     wide = wide.dropna(how="any" if complete else "all").reset_index()
     return [{**row, "q": values} for row, values in
             zip(records(wide[keys]), json.loads(wide[LEVELS].to_json(orient="values")))]
+
+
+def submission_counts(archive: pd.DataFrame, weeks: list[str]) -> list:
+    """Count complete weekly forecasts before matching to truth, including unresolved horizons."""
+    if not weeks:
+        return []
+    keys = ["model_id", "target", "location", "horizon"]
+    weekly = archive.reference_date.isin(weeks) & archive.horizon.isin([0, 1, 2, 3]) & archive.value.notna()
+    quantiles = archive.target.isin([HOSP, ED]) & archive.output_type.eq("quantile")
+    trend = archive.target.eq(TREND) & archive.output_type.eq("pmf")
+    levels = pd.to_numeric(archive.output_type_id, errors="coerce").isin(LEVELS)
+    valid = weekly & ((quantiles & levels) | (trend & archive.output_type_id.isin(CATEGORIES)))
+    # The scoring step has already rejected duplicate levels within each forecast.
+    unit = [*keys, "reference_date", "target_end_date"]
+    sizes = archive.loc[valid, unit].groupby(unit, sort=False).size()
+    complete = sizes == sizes.index.get_level_values("target").map(
+        {HOSP: len(LEVELS), ED: len(LEVELS), TREND: len(CATEGORIES)})
+    return records(sizes[complete].groupby(level=keys, sort=False).size().reset_index(name="count"))
 
 
 def model_color(name: str) -> str:
@@ -56,12 +76,18 @@ def build_report(root: Path, run: Path, *, online=True, include_prs=()) -> Path:
     # A preview report also shows the other previews on disk, one per reference date, for browsing.
     previews = {day: path for day, path in preview_runs(root).items()
                 if manifest["preview"] and day != manifest["reference_date"]}
-    season_references = Contract(snapshot / "contract").by_target[HOSP]["task_ids"]["reference_date"]["optional"]
+    contract = Contract(snapshot / "contract")
+    season_references = contract.by_target[HOSP]["task_ids"]["reference_date"]["optional"]
     catalog, catalog_status = discover_benchmarks(root, season_references,
                                                  season=manifest["settings"]["season"], online=online)
     comparison_models = sorted({f["model"] for f in catalog["files"]} if catalog else [])
     scores, benchmark_status, archive = evaluate(root, snapshot, online=online, catalog=catalog,
                                                 comparison_references=[manifest["reference_date"], *previews])
+    # Use the on-time archive before display-only previews or pending revisions can replace any rows.
+    now = datetime.now(timezone.utc)
+    prospective = [] if archive.empty else archive.loc[archive.model_id.isin(MODELS), "reference_date"].unique()
+    weeks = [day for day in prospective if submission_window(day)[1] < now]
+    counts = submission_counts(archive, weeks)
     current = pd.concat([read_forecast(run / filename).assign(model_id=Path(filename).parent.name)
                          for filename in manifest["output_hashes"]], ignore_index=True)
     official = set()
@@ -96,6 +122,9 @@ def build_report(root: Path, run: Path, *, online=True, include_prs=()) -> Path:
                "forecasts": chart, "truth": records(truth[["date", "target", "location", "value"]]),
                "quantile_levels": LEVELS, "categorical_forecasts": records(category_chart), "categories": CATEGORIES,
                "peak_height_forecasts": height_chart, "peak_week_forecasts": records(timing_chart),
+               "submission_weeks": len(weeks), "submission_counts": counts,
+               "submission_locations": {t: contract.by_target[t]["task_ids"]["location"]["optional"]
+                                        for t in [HOSP, ED, TREND]},
                "scores": records(scores.drop(columns=[c for c in scores.columns if isinstance(c, float) or c in CATEGORIES], errors="ignore")),
                "locations": records(locations[["location", "location_name"]]),
                "benchmarks": [catalog_status, *benchmark_status],
@@ -181,7 +210,8 @@ details.model-picker{margin-top:0}@media(max-width:900px){.model-panel{left:0;ri
 </details></div>
 <label>Scoring locations<select id="scope"><option value="states">States + DC</option><option value="states_pr">States + DC + Puerto Rico</option><option value="US">United States</option><option value="all">All (includes national)</option><option value="selected">Selected location above</option></select></label>
 <label>Horizon<select id="horizon"><option value="all">All horizons</option><option value="0">0 · nowcast</option><option value="1">1 week ahead</option><option value="2">2 weeks ahead</option><option value="3">3 weeks ahead</option></select></label>
-</div><div id="accuracy" class="tablewrap"></div>
+<label>Minimum submissions<select id="min-submissions" aria-describedby="submission-note"></select></label>
+</div><p id="submission-note" class="chart-note" aria-live="polite"></p><div id="accuracy" class="tablewrap"></div>
 </section></main><script type="module">
 const packed=atob('__DATA__'),bytes=new Uint8Array(packed.length);for(let i=0;i<packed.length;i++)bytes[i]=packed.charCodeAt(i);
 const D=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
@@ -193,6 +223,7 @@ const allForecasts=[...D.forecasts,...D.categorical_forecasts,...D.peak_height_f
 const references=[...new Set(allForecasts.map(r=>r.reference_date))].sort();
 const seasonYear=Number(D.manifest.settings.season.split('-')[0]);
 options('reference',[...references].reverse().map(x=>[x,x]));el('reference').value=D.manifest.reference_date;
+options('min-submissions',[0,10,20,30,40,50,60,70,75,80,90,100].map(p=>[p,p?p+'%':'0% · All models']));
 el('week-slider').max=references.length-1;el('week-slider').disabled=references.length<2;
 options('location',D.locations.filter(x=>allForecasts.some(r=>r.location===x.location)).sort((a,b)=>(b.location==='US')-(a.location==='US')||a.location_name.localeCompare(b.location_name)).map(x=>[x.location,x.location_name]));el('location').value='US';
 const modelNames=[...new Set([...allForecasts.map(r=>r.model_id),...D.comparison_models])].sort();
@@ -340,7 +371,10 @@ const mean=rows=>rows.length?rows.reduce((a,b)=>a+b,0)/rows.length:null;
 const key=r=>[r.reference_date,r.target,r.horizon,r.target_end_date,r.location].join('|');
 const fmt=(v,n=3)=>v===null||!Number.isFinite(v)?'—':v.toLocaleString(undefined,{maximumFractionDigits:n});
 const pct=v=>v===null||!Number.isFinite(v)?'—':(100*v).toFixed(1)+'%';
+const submitted=v=>v===null?'—':fmt(100*v,2)+'%';
 let accuracySort={label:'Model',direction:1};
+let comparisonScope;
+const pairRatios=new Map();
 function renderAccuracy(headers,rows,formatCell,skillColumns){
 if(!headers.includes(accuracySort.label))accuracySort={label:'Model',direction:1};
 const column=headers.indexOf(accuracySort.label),missing=v=>v===null||typeof v==='number'&&!Number.isFinite(v);
@@ -352,28 +386,47 @@ el('accuracy').innerHTML='<table><thead><tr>'+head+'</tr></thead><tbody>'+body+'
 }
 function table(){const target=el('target').value,card=el('accuracy-card');
 card.hidden=target===PEAK_WEEK||target===PEAK_HEIGHT;if(card.hidden)return;
-let rows=D.scores.filter(r=>r.target===target);const scope=el('scope').value,h=el('horizon').value,base=target===TREND?D.trend_baseline:D.comparison_baseline,digits=target.includes('prop')?6:3;
-rows=rows.filter(r=>(scope==='all'||(scope==='states'?!['US','72'].includes(r.location):scope==='states_pr'?r.location!=='US':r.location===(scope==='selected'?el('location').value:scope)))&&(h==='all'||r.horizon===Number(h)));
-const available=new Set(rows.map(r=>r.model_id));
+const scope=el('scope').value,h=el('horizon').value,base=target===TREND?D.trend_baseline:D.comparison_baseline,digits=target.includes('prop')?6:3;
+const minimum=Number(el('min-submissions').value);
+const locations=new Set(D.submission_locations[target].filter(loc=>scope==='all'||(scope==='states'?!['US','72'].includes(loc):scope==='states_pr'?loc!=='US':loc===(scope==='selected'?el('location').value:scope))));
+const inScope=r=>r.target===target&&locations.has(r.location)&&(h==='all'||r.horizon===Number(h));
+const possible=D.submission_weeks*locations.size*(h==='all'?4:1),counts=new Map();
+for(const r of D.submission_counts)if(inScope(r))counts.set(r.model_id,(counts.get(r.model_id)||0)+r.count);
+const share=m=>possible?(counts.get(m)||0)/possible:null;
+const rows=D.scores.filter(inScope),scored=new Set(rows.map(r=>r.model_id));
+const available=new Set([...scored].filter(m=>!minimum||(possible&&100*(counts.get(m)||0)>=minimum*possible)));
+el('submission-note').textContent=possible?
+  `${fmt(possible)} possible forecasts in ${D.submission_weeks} completed ${D.submission_weeks===1?'week':'weeks'}. N counts forecasts with observed outcomes.`:'';
 el('accuracy-models').querySelectorAll('input').forEach(input=>input.disabled=!available.has(input.value));
 updateModelSummary('accuracy-model-picker','accuracy-models');
 if(!rows.length){el('accuracy').innerHTML='<div class="empty">No scored prospective forecasts yet.</div>';return;}
-const names=[...available].sort(),groups=Object.fromEntries(names.map(m=>[m,rows.filter(r=>r.model_id===m)])),maps=Object.fromEntries(names.map(m=>[m,new Map(groups[m].map(r=>[key(r),r]))]));
-const selected=new Set(selectedModels('accuracy-models')),visible=names.filter(m=>selected.has(m));
+if(!available.size){el('accuracy').innerHTML='<div class="empty">No scored models meet this submission minimum.</div>';return;}
+// The minimum defines the comparison group. Keep the baseline as a reference even if its row is hidden.
+const names=[...scored].filter(m=>available.has(m)||m===base).sort();
+const groups=Object.fromEntries(names.map(m=>[m,rows.filter(r=>r.model_id===m)])),maps=Object.fromEntries(names.map(m=>[m,new Map(groups[m].map(r=>[key(r),r]))]));
+const selected=new Set(selectedModels('accuracy-models')),visible=names.filter(m=>available.has(m)&&selected.has(m));
 if(!visible.length){el('accuracy').innerHTML='<div class="empty">No selected models have scored forecasts.</div>';return;}
+// Changing the minimum changes which pairs contribute, but each pair's shared forecasts stay the same.
+const currentScope=[target,h,...locations].join('|');
+if(comparisonScope!==currentScope){pairRatios.clear();comparisonScope=currentScope;}
 function theta(metric){
   return Object.fromEntries(names.map(model=>{
     const logRatios=[0]; // log(1) for the model's self-comparison
     for(const other of names){
       if(other===model)continue;
-      let ownSum=0,otherSum=0;
-      for(const row of groups[model]){
-        const match=maps[other].get(key(row));
-        if(match && Number.isFinite(row[metric]) && Number.isFinite(match[metric])){
-          ownSum+=row[metric];otherSum+=match[metric];
+      const pair=[metric,model,other].join('|');
+      if(!pairRatios.has(pair)){
+        let ownSum=0,otherSum=0;
+        const otherRows=maps[other];
+        for(const [unit,row] of maps[model]){
+          const match=otherRows.get(unit);
+          if(match && Number.isFinite(row[metric]) && Number.isFinite(match[metric])){
+            ownSum+=row[metric];otherSum+=match[metric];
+          }
         }
+        pairRatios.set(pair,ownSum/otherSum);
       }
-      const ratio=ownSum/otherSum;
+      const ratio=pairRatios.get(pair);
       if(!Number.isNaN(ratio))logRatios.push(Math.log(ratio));
     }
     return [model,names.length>1?Math.exp(mean(logRatios)):NaN];
@@ -381,12 +434,12 @@ function theta(metric){
 }
 if(target===TREND){
 const data=visible.map(m=>{const g=groups[m],bm=maps[base]||new Map();let a=0,b=0,n=0;g.forEach(r=>{const br=bm.get(key(r));if(br){a+=r.rps;b+=br.rps;n++}});const skill=n&&b>0?1-a/b:null;
-return [m,g.length,n,mean(g.map(r=>r.rps)),skill,mean(g.map(r=>r.brier)),mean(g.map(r=>r.log_score)),mean(g.map(r=>r.accuracy)),mean(g.map(r=>r.absolute_category_error)),mean(g.map(r=>r.zero_observed_probability))];});
-renderAccuracy(['Model','N','Matched','RPS','RPS skill','Brier','Log score','Category accuracy','Category error','Zero-probability outcomes'],data,(value,i)=>i===0?esc(value):[4,7,9].includes(i)?pct(value):fmt(value),[4]);return;}
+return [m,share(m),g.length,n,mean(g.map(r=>r.rps)),skill,mean(g.map(r=>r.brier)),mean(g.map(r=>r.log_score)),mean(g.map(r=>r.accuracy)),mean(g.map(r=>r.absolute_category_error)),mean(g.map(r=>r.zero_observed_probability))];});
+renderAccuracy(['Model','Submitted','N','Matched','RPS','RPS skill','Brier','Log score','Category accuracy','Category error','Zero-probability outcomes'],data,(value,i)=>i===0?esc(value):i===1?submitted(value):[5,8,10].includes(i)?pct(value):fmt(value),[5]);return;}
 const tr=theta('wis'),tl=theta('wis_log1p'),ta=theta('ae');
 const data=visible.map(m=>{const g=groups[m],bm=maps[base]||new Map();let a=0,b=0,ma=0,mb=0,n=0;g.forEach(r=>{const br=bm.get(key(r));if(br){a+=r.wis;b+=br.wis;ma+=r.ae;mb+=br.ae;n++}});const skill=n&&b>0?1-a/b:null,maeSkill=n&&mb>0?1-ma/mb:null;
-return [m,g.length,n,mean(g.map(r=>r.ae)),ta[base]>0?ta[m]/ta[base]:null,maeSkill,mean(g.map(r=>r.wis)),tr[base]>0?tr[m]/tr[base]:null,tl[base]>0?tl[m]/tl[base]:null,skill,mean(g.map(r=>r.coverage_50)),mean(g.map(r=>r.coverage_80)),mean(g.map(r=>r.coverage_95))];});
-renderAccuracy(['Model','N','Matched','MAE','Rel MAE','MAE Skill','Mean WIS','Rel WIS','Rel log-WIS','WIS Skill','50% coverage','80% coverage','95% coverage'],data,(value,i)=>i===0?esc(value):i===5||i>=9?pct(value):fmt(value,[3,6].includes(i)?digits:3),[5,9]);}
+return [m,share(m),g.length,n,mean(g.map(r=>r.ae)),ta[base]>0?ta[m]/ta[base]:null,maeSkill,mean(g.map(r=>r.wis)),tr[base]>0?tr[m]/tr[base]:null,tl[base]>0?tl[m]/tl[base]:null,skill,mean(g.map(r=>r.coverage_50)),mean(g.map(r=>r.coverage_80)),mean(g.map(r=>r.coverage_95))];});
+renderAccuracy(['Model','Submitted','N','Matched','MAE','Rel MAE','MAE Skill','Mean WIS','Rel WIS','Rel log-WIS','WIS Skill','50% coverage','80% coverage','95% coverage'],data,(value,i)=>i===0?esc(value):i===1?submitted(value):i===6||i>=10?pct(value):fmt(value,[4,7].includes(i)?digits:3),[6,10]);}
 ['reference','target','location','history'].forEach(id=>el(id).addEventListener('change',plot));
 function browseWeek(index){el('reference').value=references[Math.max(0,Math.min(references.length-1,index))];plot()}
 el('week-slider').addEventListener('input',()=>browseWeek(Number(el('week-slider').value)));
@@ -405,5 +458,5 @@ bindModelPicker('model-picker','models',plot);
 bindModelPicker('accuracy-model-picker','accuracy-models',table);
 el('accuracy').addEventListener('click',event=>{const button=event.target.closest('button[data-sort]');if(!button)return;const label=button.dataset.sort;accuracySort={label,direction:accuracySort.label===label?-accuracySort.direction:1};table();
 [...el('accuracy').querySelectorAll('button[data-sort]')].find(button=>button.dataset.sort===label)?.focus()});
-['target','location','scope','horizon'].forEach(id=>el(id).addEventListener('change',table));plot();table();
+['target','location','scope','horizon','min-submissions'].forEach(id=>el(id).addEventListener('change',table));plot();table();
 </script></body></html>'''
