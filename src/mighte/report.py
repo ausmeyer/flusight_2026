@@ -181,7 +181,12 @@ background:white url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/sv
 #chart{width:100%;height:440px}.tablewrap{overflow-x:auto;margin-top:15px}table{border-collapse:collapse;width:100%;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
 #chart .hoverlayer .legendlines{display:none}
 .chart-note{margin:10px 0 0;font-size:12px;color:#5c707b}.chart-note:empty{display:none}
-th{text-align:right;padding:11px 10px;background:#f0f5f7;color:#46606e;font-size:11px}td{text-align:right;padding:12px 10px;border-top:1px solid #e4ecef}th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:white}
+th{text-align:right;padding:11px 10px;background:#f0f5f7;color:#46606e;font-size:11px}td{text-align:right;padding:12px 10px;border-top:1px solid #e4ecef}
+#accuracy{--rank-width:54px}
+#accuracy tr>:first-child{position:sticky;left:0;box-sizing:border-box;width:var(--rank-width);min-width:var(--rank-width);color:#46606e}
+#accuracy tr>:nth-child(2){position:sticky;left:var(--rank-width);text-align:left}
+#accuracy td:nth-child(-n+2){background:white}
+@media(max-width:720px){#accuracy td:nth-child(2){max-width:36vw;white-space:normal;overflow-wrap:anywhere}}
 th button{border:0;background:none;color:inherit;font:inherit;font-weight:inherit;padding:0;cursor:pointer}th button:focus-visible{outline:2px solid #167f87;outline-offset:4px}
 .positive{color:#157267}.negative{color:#a24141}.empty{padding:30px;text-align:center;color:#6f808a}
 details{margin-top:14px;font-size:13px}summary{cursor:pointer;color:#396575}
@@ -381,8 +386,8 @@ const column=headers.indexOf(accuracySort.label),missing=v=>v===null||typeof v==
 rows.sort((a,b)=>{const av=a[column],bv=b[column],am=missing(av),bm=missing(bv);
 return am!==bm?(am?1:-1):am?a[0].localeCompare(b[0]):(typeof av==='number'?av-bv:av.localeCompare(bv))*accuracySort.direction||a[0].localeCompare(b[0]);});
 const head=headers.map((label,i)=>`<th scope="col" aria-sort="${i===column?(accuracySort.direction===1?'ascending':'descending'):'none'}"><button type="button" data-sort="${esc(label)}">${esc(label)}<span aria-hidden="true">${i===column?(accuracySort.direction===1?' ↑':' ↓'):' ↕'}</span></button></th>`).join('');
-const body=rows.map(row=>'<tr>'+row.map((value,i)=>`<td class="${skillColumns.includes(i)&&Number.isFinite(value)?(value>=0?'positive':'negative'):''}">${formatCell(value,i)}</td>`).join('')+'</tr>').join('');
-el('accuracy').innerHTML='<table><thead><tr>'+head+'</tr></thead><tbody>'+body+'</tbody></table>';
+const body=rows.map((row,index)=>`<tr><td>${index+1}</td>`+row.map((value,i)=>`<td class="${skillColumns.includes(i)&&Number.isFinite(value)?(value>=0?'positive':'negative'):''}">${formatCell(value,i)}</td>`).join('')+'</tr>').join('');
+el('accuracy').innerHTML='<table><thead><tr><th scope="col">Rank</th>'+head+'</tr></thead><tbody>'+body+'</tbody></table>';
 }
 function table(){const target=el('target').value,card=el('accuracy-card');
 card.hidden=target===PEAK_WEEK||target===PEAK_HEIGHT;if(card.hidden)return;

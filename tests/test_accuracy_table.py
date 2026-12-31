@@ -52,6 +52,9 @@ console.log(el('accuracy').innerHTML);
     headers = re.findall(r'data-sort="([^"]+)"', html)
     body = html.partition("<tbody>")[2].partition("</tbody>")[0]
     rows = [re.findall(r'<td class="([^"]*)">([^<]*)</td>', row) for row in re.findall(r"<tr>(.*?)</tr>", body)]
+    if rows:
+        assert '<th scope="col">Rank</th><th scope="col" aria-sort=' in html
+        assert re.findall(r'<tr><td>(\d+)</td>', body) == [str(i) for i in range(1, len(rows) + 1)]
     return headers, rows, html
 
 
@@ -136,6 +139,16 @@ def test_accuracy_selection_filters_rows_without_changing_baseline_comparisons()
     _, selected_rows, _ = render(scores, models=["MIGHTE-Base"])
     assert selected_rows == [row for row in all_rows if row[0][1] == "MIGHTE-Base"]
     assert selected_rows[0][6] == ("positive", "50.0%")
+
+
+def test_rank_follows_current_order_after_sorting_and_filtering():
+    scores = weekly_scores()
+    _, ascending, _ = render(scores, sort="Mean WIS")
+    assert [row[0][1] for row in ascending] == ["Other", "FluSight-baseline", "MIGHTE-Base"]
+    _, descending, _ = render(scores, sort="Mean WIS", direction=-1, minimum=50)
+    assert [row[0][1] for row in descending] == ["MIGHTE-Base", "Other"]
+    _, tied, _ = render(scores, sort="50% coverage", models=["Other", "MIGHTE-Base"])
+    assert [row[0][1] for row in tied] == ["MIGHTE-Base", "Other"]
 
 
 def test_dashboard_scores_models_that_only_overlap_via_the_baseline():
