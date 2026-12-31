@@ -1,13 +1,13 @@
 {
   "generator": "mighte-pages-v1",
-  "run_id": "official_submissions/2026-12-12/20261209T192415142686Z",
-  "reference_date": "2026-12-12",
+  "run_id": "official_submissions/2027-01-02/20261230T231054292699Z",
+  "reference_date": "2027-01-02",
   "preview": false,
-  "report_sha256": "c0228bd3b38d16423bc4656feb71acbd558458ca63a91ff91229b965c9f4b068",
+  "report_sha256": "5e2e9aab60e134796888d5bb6b0db73771d224375dff7e26bc4c452c14708e98",
   "forecast_output_hashes": {
-    "model-output/MIGHTE-Base/2026-12-12-MIGHTE-Base.csv": "7fe5b16fcfa7eb427f1467304d27257a94d9907e1969377f791995b240702e4b",
-    "model-output/MIGHTE-Linear/2026-12-12-MIGHTE-Linear.csv": "92f44d9e0ef5c963fedb41f8a44a82e25668ed2b1c87366f646cad7c95786e66",
-    "model-output/MIGHTE-Nsemble/2026-12-12-MIGHTE-Nsemble.csv": "049cd9d484be6eab319ecda395ec23cf2f74f7b7fef27f8c2af4fdbfbfad55fa"
+    "model-output/MIGHTE-Base/2027-01-02-MIGHTE-Base.csv": "435df124d5120f6d15f71416a035d17d68b4a0c17627a21664a57479b67ac6c3",
+    "model-output/MIGHTE-Linear/2027-01-02-MIGHTE-Linear.csv": "73445521afbe3140c877616b8dda47a314174852d1bcc044524896462ba4e0b2",
+    "model-output/MIGHTE-Nsemble/2027-01-02-MIGHTE-Nsemble.csv": "530d68626738333983e78d7ff5fe4586ddda51b38a2c779e8693ff8f0ed38644"
   },
-  "published_at": "2026-12-10T21:06:24.397822+00:00"
+  "published_at": "2026-12-31T03:51:47.438576+00:00"
 }
